@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACTIVITY_KEPT, callerName, type Activity } from "@/lib/guard/activity";
 import { Guard } from "@/lib/guard";
-import { emptyState } from "@/lib/guard/state";
+import { addExtra, emptyState, setLimits, trip } from "@/lib/guard/state";
 import { MemoryStore, UpstashStore } from "@/lib/guard/store";
-import { applyAction, groupCalls, usagePage } from "@/lib/guard/usage-page";
+import { applyAction, groupCalls, sentence, usagePage } from "@/lib/guard/usage-page";
 import { RedditClient } from "@/lib/reddit/client";
 
 const SECRET = "s".repeat(43);
@@ -104,26 +104,26 @@ describe("usage page", () => {
   const calls = [
     call({ at: T - min, what: "Read 3 threads" }), call({ at: T - 2 * min, words: "travel backpack" }),
     call({ at: T - 60 * min, words: "older question" }),
-    call({ at: T - 3 * min, from: "nightly", what: "Asked to send a request", outcome: "daily_limit", job: "n-1", requests: [{ kind: "link", sent: false, result: "daily_limit" }] }),
+    call({ at: T - 3 * min, from: "nightly", via: "script", what: "Asked to send a request", outcome: "daily_limit", job: "n-1", requests: [{ kind: "link", sent: false, result: "daily_limit" }] }),
     call({ at: T - 3 * 86_400_000, from: "old-app" }),
   ];
-  const list = (v: object) => { const h = usagePage(emptyState(), T, true, "", { calls, ...v }); return h.slice(h.indexOf('id="activity"'), h.indexOf("<h2>By day")); };
+  const list = (v: object) => { const h = usagePage(emptyState(), T, true, "", { calls, ...v }); return h.slice(h.indexOf('id="activity"'), h.indexOf("<h2>Day by day") > 0 ? h.indexOf("<h2>Day by day") : h.indexOf('class="settings"')); };
   const groups = (h: string) => h.match(/class="group"/g)?.length ?? 0;
 
   it("groups calls into questions, titled by their search words", () => {
     expect(groupCalls(calls).map((g) => g.length)).toEqual([2, 1, 1, 1]);
     const h = list({});
     expect(groups(h)).toBe(3); // the 3-day-old one is outside the last 24 hours
-    expect(h).toContain("“travel backpack”");
-    expect(h).toContain("Job n-1");
-    expect(h).toContain("not sent, because the daily limit was reached");
+    expect(h).toContain("Claude searched for “travel backpack” and read 3 threads");
+    expect(h).toContain("nightly couldn&#39;t send 1 request for n-1");
+    expect(h).toContain("Not sent, because the daily limit was reached");
   });
   it("says in plain words who used the requests, including any without details", () => {
     const s = emptyState();
     s.hours[String(Math.floor(T / 3600_000))] = { upthread: 9 };
     const h = usagePage(s, T, true, "", { calls: [call(), call({ from: "Claude Code" }), call({ from: "nightly", via: "script" }), call({ from: "Upthread setup page", via: "setup" })] });
-    const top = h.slice(h.indexOf("Where requests came from"), h.indexOf("Daily limits"));
-    for (const t of ["A Claude Code session", "A Claude chat", "asks here for permission first", "Not one of your projects", '<span class="n">5</span><div><b>No details recorded']) expect(top).toContain(t);
+    const top = h.slice(h.indexOf("Who used Reddit"), h.indexOf("What they did"));
+    for (const t of ["A Claude Code session", "A chat", "after asking here", "Upthread itself", 'Unknown</span><span class="n">5<']) expect(top).toContain(t);
   });
   it("uses the owner's names for the limits, escaped", () => {
     const s = emptyState();
@@ -133,13 +133,44 @@ describe("usage page", () => {
     expect(h).toContain("Other scripts");
     expect(h).not.toContain("<b>My app");
   });
+  it("describes activity in sentences", () => {
+    const s = emptyState();
+    s.names = { jobs: "My App" };
+    const say = (...g: Partial<Activity>[]) => sentence(s, g.map((o) => call(o)));
+    expect(say({})).toBe("Claude searched Reddit");
+    expect(say({}, {}, { what: "Read 1 thread" }, { what: "Read 4 threads" })).toBe("Claude searched Reddit 2 times and read 5 threads");
+    expect(say({ what: "Read 2 threads" }, { words: "b" }, { words: "a" })).toBe("Claude searched for “a” and “b”, then read 2 threads");
+    expect(say({ words: "d" }, { words: "c" }, { words: "b" }, { words: "a" })).toBe("Claude searched for “a”, “b” and 2 more");
+    const ask = { from: "my app", via: "script" as const, what: "Asked to send a request", outcome: "allowed" };
+    expect(say(ask, ask)).toBe("My App sent 2 requests");
+    expect(say(ask, { ...ask, outcome: "busy" })).toBe("My App sent 1 of the 2 requests it wanted");
+    expect(say({ via: "setup" })).toBe("Upthread checked its Reddit login");
+  });
+  it("leads with the state, confirms what a button did, and offers more only when running low", () => {
+    const s = emptyState();
+    const top = (v = {}) => usagePage(s, T, true, "", { calls: [], ...v }).split('class="settings"')[0];
+    expect(top()).toContain("Reddit is working");
+    expect(top()).not.toContain("Add 100");
+    expect(top({ done: "limits" })).toContain("Limits saved.");
+    expect(top({ done: "<script>x" })).not.toContain("script>x");
+    s.hours[String(Math.floor(T / 3600_000))] = { upthread: 200 };
+    expect(top()).toContain("Add 100 for 24 hours");
+    addExtra(s, T, "upthread", 100);
+    setLimits(s, T, s.limits);
+    const page = usagePage(s, T, true);
+    expect(page).toContain("Added 100 extra requests for Claude, for 24 hours");
+    expect(page).toContain("Claude 250, Scheduled jobs 250, Other scripts 50 per 24 hours");
+    trip(s, T, "blocked", "upthread");
+    expect(top()).toContain("Reddit blocked us");
+    expect(top()).toContain("Resume now anyway");
+  });
   it("filters by caller, period, day and problems, and keeps the other choices in each link", () => {
     expect(groups(list({ period: "all" }))).toBe(4);
     expect(groups(list({ from: "nightly" }))).toBe(1);
     expect(groups(list({ problems: true }))).toBe(1);
     expect(groups(list({ day: "2027-01-02" }))).toBe(1);
-    expect(list({ from: "nightly", period: "7" })).toContain('href="?from=nightly&#38;period=7&#38;problems=1#activity"');
-    expect(list({ from: "nobody" })).toContain("Nothing matches");
+    expect(list({ from: "nightly", period: "7" })).toContain('href="?from=nightly&#38;period=7&#38;problems=1#activity">Show only problems');
+    expect(list({ from: "nobody" })).toContain("Nothing here for this choice");
   });
   it("escapes everything it shows, and still works when the list can't be loaded", () => {
     const bad = usagePage(emptyState(), T, true, "", { calls: [call({ from: "<img src=x>", what: "<b>x", words: "<i>w" })], from: '"><script>alert(1)</script>', day: '"><u>' });

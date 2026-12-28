@@ -159,7 +159,7 @@ describe("usage page", () => {
     expect(usagePage(s, T, true)).toContain("Paused by you");
     expect(applyAction(s, T, form({ action: "resume" })) && s.stop).toBeNull();
     applyAction(s, T, form({ action: "extra", lane: "upthread" }));
-    expect(usagePage(s, T, true)).toContain("0 of 350");
+    expect(usagePage(s, T, true)).toContain("350 of 350 left");
     expect(applyAction(s, T, form({ action: "limits", perMinute: "20", upthread: "400", jobs: "250", other: "50" }))).toBe(true);
     expect(s.limits).toEqual({ perMinute: 20, daily: { upthread: 400, jobs: 250, other: 50 } });
     for (const bad of [{ action: "limits", perMinute: "", upthread: "1", jobs: "1", other: "1" }, { action: "extra", lane: "x" }, { action: "nope" }]) expect(applyAction(s, T, form(bad as unknown as Record<string, string>))).toBe(false);
@@ -176,7 +176,7 @@ describe("usage page", () => {
     expect(html).toContain("No shared database connected");
     expect(html).not.toContain(SECRET);
     const done = await POST(new Request("http://x", { method: "POST", body: form({ action: "pause" }) }), ctx(SECRET));
-    expect([done.status, done.headers.get("location")]).toEqual([303, "?"]);
+    expect([done.status, done.headers.get("location")]).toEqual([303, "?done=pause"]);
     expect(await (await GET(new Request("http://x"), ctx(SECRET))).text()).toContain("Paused by you");
   });
 });
