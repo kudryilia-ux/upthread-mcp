@@ -14,6 +14,7 @@ const LOGIN: Record<SetupStatus["redditLogin"], [boolean, string]> = {
   ok: [true, "Reddit accepted your app's credentials."],
   rejected: [false, "Reddit rejected your app's credentials. Check REDDIT_CLIENT_ID and REDDIT_CLIENT_SECRET, and that your app is a “script” or “web” app that is still active."],
   unreachable: [false, "Couldn't reach Reddit right now. Reload this page in a minute."],
+  stopped: [false, "Reddit requests are stopped or limited right now, so the login wasn't checked. Open your usage page to see why and to resume: your connector address with /usage/ in place of /mcp/."],
   skipped: [false, "Reddit login not checked until the settings above are complete."],
 };
 

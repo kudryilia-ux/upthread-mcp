@@ -85,9 +85,19 @@ Even with these, Claude sometimes skips Reddit when web search seems enough, or 
 
 - **Claude says it can't connect, or shows no tools:** check the connector address. It must be your Vercel address + `/mcp/` + your exact password, with no slash at the end. If you changed the password in Vercel, redeploy (Vercel → your project → **Deployments** → **⋯** → **Redeploy**) and update the address in Claude.
 - **"Reddit rejected the app credentials":** re-check your client ID, secret and user agent in Vercel (*your project → Settings → Environment Variables*), then redeploy. Also make sure your Reddit app is still active and registered.
-- **"Reddit rate limit reached":** Reddit allows about 100 requests a minute. Wait a minute and try again.
+- **"NOT SENT":** Upthread chose not to contact Reddit. The message says why: the daily limit, too many requests at once, a pause, or a block. Open your [usage page](#limits-and-the-usage-page) to see details or override it.
+- **"BLOCKED":** Reddit refused your whole app, not one thread. Everything stops for 12 hours, then one test request is tried.
+- **"Reddit rate limit reached":** Reddit asked for a pause. Wait a minute and try again.
 - **"Couldn't resolve share link":** open the link in your browser and give Claude the full `reddit.com/r/…/comments/…` address instead.
 - **Claude answered without checking Reddit:** see [Getting Claude to use Reddit on its own](#getting-claude-to-use-reddit-on-its-own), or add "check Reddit" to your question.
+
+## Limits and the usage page
+
+Upthread sends at most 30 requests a minute and 250 in any 24 hours. A search is 1 request, and each thread opened is 1. When Reddit blocks your app, it stops everything.
+
+**Your usage page** is your connector address with `/usage/` in place of `/mcp/`. When the daily limit is reached, work already under way may finish (up to 40% extra), but new work can't start until some of the allowance frees up. A chat question counts as finished after 10 quiet minutes. A block stops everything at once. The page shows requests by day, and lets you change the limits, add 100 for a day, pause, or resume early after a block. Keep its address private too.
+
+**Connect a database (recommended).** Vercel can run several copies of your app at once, and they need one shared count. In Vercel: your project → **Storage** → **Create Database** → **Upstash for Redis** → free plan → connect it to the project, then redeploy. It stores only counts, times and block status, never searches or Reddit content. If it can't be reached, Upthread doesn't contact Reddit. Without a database, each copy counts separately and the usage page says so.
 
 ## Privacy and safety
 
@@ -127,6 +137,24 @@ Any client that supports remote MCP over Streamable HTTP works with the same URL
 ```sh
 claude mcp add --transport http upthread "https://<your-app>.vercel.app/mcp/<MCP_PATH_SECRET>"
 ```
+
+### Scripts that call Reddit themselves
+
+Scripts sharing the same Reddit app can share the limit and the stop switch while still calling Reddit directly. Set `GUARD_SECRET` in Vercel (at least 32 characters, different from `MCP_PATH_SECRET`), then before **every** request, including logins and retries:
+
+```
+POST https://<your-app>.vercel.app/guard/<GUARD_SECRET>
+{"action":"ask","app":"my-script"}            (add "login":true for a login request)
+```
+
+For a longer run, add `"job":"nightly-2027-01-05"` (one name per run) and `"need":200` (roughly how many requests it will make) to every `ask`. It is refused up front if there isn't enough left, and once started it may finish past the limit.
+
+Scripts share an allowance of 50 requests in 24 hours. For large scheduled work, add `"lane":"jobs"` to every `ask` to use a separate allowance of 250. Both can be changed on the usage page.
+
+- `200` `{"send":true,"wait_ms":0,"probe":false,...}`: wait `wait_ms`, then send one request.
+- Anything else, or no answer: **don't send**, and report a failure. `code` is `daily_limit`, `busy`, `blocked`, `login_rejected`, `paused` or `unavailable`, with a readable `message` and `retry_at`.
+
+Then report what Reddit said: `{"action":"report","app":"my-script","outcome":"ok","probe":false}`, passing back the `probe` you were given. Outcomes: `ok`, `blocked` (a 403 for the whole app; stop, don't retry), `rate_limited` (429, with `reset_seconds`), `login_rejected`, `forbidden` (an unexplained 403), `error`.
 
 ### Local development
 

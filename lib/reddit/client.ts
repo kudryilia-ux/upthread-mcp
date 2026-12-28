@@ -1,9 +1,16 @@
-import { AccessDeniedError, CredentialsError, RateLimitedError, ThreadUnavailableError, UpstreamError } from "./errors";
+import { Guard } from "../guard";
+import { emptyState, type Lane } from "../guard/state";
+import { MemoryStore } from "../guard/store";
+import { BlockedError, CredentialsError, RateLimitedError, RequestRefusedError, ThreadUnavailableError, UpstreamError } from "./errors";
 
 const TOKEN_URL = "https://www.reddit.com/api/v1/access_token";
 const API_ORIGIN = "https://oauth.reddit.com";
 const REFRESH_MARGIN_MS = 5 * 60 * 1000;
 const MIN_REMAINING = 2;
+const LANE: Lane = "upthread";
+/** Reddit's stated reasons for a 403 that concern one community, not our app. */
+const COMMUNITY_REASONS = new Set(["private", "quarantined", "gold_only", "banned", "restricted"]);
+type Kind = "api" | "login" | "website";
 
 export interface RedditClientOptions {
   clientId: string;
@@ -13,6 +20,7 @@ export interface RedditClientOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   timeoutMs?: number;
+  guard?: Guard;
 }
 
 export class RedditClient {
@@ -29,6 +37,8 @@ export class RedditClient {
       now: Date.now,
       sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
       timeoutMs: 10_000,
+      // Never without a limit, even when the caller passes none.
+      guard: new Guard(new MemoryStore(emptyState()), opts.now),
       ...opts,
     };
   }
@@ -47,7 +57,10 @@ export class RedditClient {
       this.recordRateLimit(res.headers);
 
       if (res.status === 401) {
-        if (retried401) throw new CredentialsError();
+        if (retried401) {
+          await this.opts.guard.report(LANE, "login_rejected");
+          throw new CredentialsError();
+        }
         retried401 = true;
         this.token = null;
         continue;
@@ -67,7 +80,6 @@ export class RedditClient {
       if ((res.status === 403 || res.status === 404) && path.startsWith("/comments/")) {
         throw new ThreadUnavailableError(path.split("/").filter(Boolean).pop() ?? path);
       }
-      if (res.status === 403) throw new AccessDeniedError(res.status);
       if (!res.ok) throw new UpstreamError(`HTTP ${res.status}`);
       try {
         return await res.json();
@@ -79,7 +91,7 @@ export class RedditClient {
   }
 
   /** For the setup page: can we log in to Reddit with these credentials? */
-  async checkCredentials(): Promise<"ok" | "rejected" | "unreachable"> {
+  async checkCredentials(): Promise<"ok" | "rejected" | "unreachable" | "stopped"> {
     // A failed login is remembered for a minute, so reloading the public setup page can't
     // send Reddit a stream of failed logins. Successes reuse the cached token anyway.
     const now = this.opts.now();
@@ -89,6 +101,7 @@ export class RedditClient {
       this.lastFailedCheck = null;
       return "ok";
     } catch (e) {
+      if (e instanceof RequestRefusedError || e instanceof BlockedError) return "stopped";
       const result = e instanceof CredentialsError ? "rejected" : "unreachable";
       this.lastFailedCheck = { result, at: now };
       return result;
@@ -107,7 +120,7 @@ export class RedditClient {
       // fallback is anonymous and its headers describe a different, per-IP limit.
       const oauth = i === 0;
       if (oauth) this.spendBudget();
-      const res = await this.send(url, { headers, redirect: "manual" });
+      const res = await this.send(url, { headers, redirect: "manual" }, oauth ? "api" : "website");
       if (oauth) this.recordRateLimit(res.headers);
       const location = res.headers.get("location");
       if (res.status >= 300 && res.status < 400 && location) return location;
@@ -161,7 +174,7 @@ export class RedditClient {
         "user-agent": this.opts.userAgent,
       },
       body: "grant_type=client_credentials",
-    });
+    }, "login");
     if (res.status === 429) {
       const reset = this.headerSeconds(res.headers) ?? 60;
       this.remaining = 0;
@@ -170,17 +183,60 @@ export class RedditClient {
     }
     if (res.status >= 500) throw new UpstreamError(`HTTP ${res.status}`);
     const body = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number };
-    if (!res.ok || !body.access_token) throw new CredentialsError();
+    if (!res.ok || !body.access_token) {
+      await this.opts.guard.report(LANE, "login_rejected");
+      throw new CredentialsError();
+    }
     this.token = { value: body.access_token, expiresAt: this.opts.now() + (body.expires_in ?? 3600) * 1000 };
     return this.token.value;
   }
 
-  private async send(url: string, init: RequestInit): Promise<Response> {
+  /** The only place that contacts Reddit. Every request, including logins and retries, needs the guard's permission. */
+  private async send(url: string, init: RequestInit, kind: Kind = "api"): Promise<Response> {
+    const { guard } = this.opts;
+    const permit = await guard.ask(LANE, LANE, kind === "login");
+    if (!permit.ok) throw new RequestRefusedError(permit.code, permit.message);
+    if (permit.waitMs > 0) await this.opts.sleep(permit.waitMs);
+    if (permit.waitMs > 1000) await guard.checkStillOpen(permit.probe);
+
+    let res: Response;
     try {
-      return await this.opts.fetch(url, { ...init, signal: AbortSignal.timeout(this.opts.timeoutMs) });
+      res = await this.opts.fetch(url, { ...init, signal: AbortSignal.timeout(this.opts.timeoutMs) });
     } catch (e) {
+      await guard.report(LANE, "error");
       const name = (e as { name?: string })?.name;
       throw new UpstreamError(name === "TimeoutError" || name === "AbortError" ? "timeout" : "network error");
     }
+
+    if (res.status === 429) {
+      await guard.report(LANE, "rate_limited", { resetSeconds: this.headerSeconds(res.headers) ?? 60 });
+    } else if (res.status >= 500) {
+      await guard.report(LANE, "error");
+    } else if (res.status === 403 && kind !== "website") {
+      // The public website often refuses anonymous visitors, so only API and login refusals count.
+      const outcome = await this.classify403(res, url);
+      if (outcome === "blocked") {
+        await guard.report(LANE, "blocked");
+        throw new BlockedError(403);
+      }
+      if (outcome === "forbidden") await guard.report(LANE, "forbidden");
+    } else if (kind === "api" && res.status !== 401) {
+      await guard.report(LANE, "ok", { probe: permit.probe });
+    }
+    return res;
+  }
+
+  /** A block looks like an HTML "blocked by network security" page; a private community answers in JSON with a reason. */
+  private async classify403(res: Response, url: string): Promise<"blocked" | "forbidden" | "community"> {
+    const text = await res.clone().text().catch(() => "");
+    let reason: unknown;
+    try {
+      reason = (JSON.parse(text) as { reason?: unknown }).reason;
+    } catch {
+      return "blocked";
+    }
+    if (typeof reason === "string" && COMMUNITY_REASONS.has(reason)) return "community";
+    if (/network security|blocked/i.test(text) || !new URL(url).pathname.startsWith("/comments/")) return "blocked";
+    return "forbidden";
   }
 }

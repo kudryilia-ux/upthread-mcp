@@ -2,6 +2,9 @@ import type { PostSummary, SearchSort, TimeRange } from "../reddit/types";
 import { collapse, formatDate, formatRatio, formatScore, redactUsernames, SOURCE_NOTE, trimText } from "./common";
 
 const EXCERPT_CHARS = 200;
+// With hardly any comments, the post is most of the thread: show enough of it that opening it is rarely needed.
+const QUIET_COMMENTS = 2;
+const QUIET_EXCERPT_CHARS = 800;
 const TOP_SUBREDDITS = 4;
 
 // Notes are information for Claude, not instructions: Claude is rightly wary of orders inside tool results.
@@ -38,7 +41,7 @@ function entry(p: PostSummary, i: number): string {
   if (!p.isSelf && p.domain) meta.push(`link: ${p.domain}`);
   const lines = [`${i + 1}. [${p.id}] ${p.over18 ? "[NSFW] " : ""}${redactUsernames(p.title)}`, `   ${meta.join(" · ")}`];
   const excerpt = collapse(redactUsernames(p.selftext));
-  if (excerpt) lines.push(`   "${trimText(excerpt, EXCERPT_CHARS, "…")}"`);
+  if (excerpt) lines.push(`   "${trimText(excerpt, p.numComments <= QUIET_COMMENTS ? QUIET_EXCERPT_CHARS : EXCERPT_CHARS, "…")}"`);
   return lines.join("\n");
 }
 

@@ -7,7 +7,7 @@ export interface SetupStatus {
   password: "ok" | "missing" | "too_short";
   redditSettings: "ok" | "missing";
   missing: string[];
-  redditLogin: "ok" | "rejected" | "unreachable" | "skipped";
+  redditLogin: "ok" | "rejected" | "unreachable" | "stopped" | "skipped";
   ready: boolean;
 }
 

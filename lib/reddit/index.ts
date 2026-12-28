@@ -1,4 +1,5 @@
 import { RedditClient } from "./client";
+import { getGuard } from "../guard";
 import { CredentialsError } from "./errors";
 
 let client: RedditClient | null = null;
@@ -12,6 +13,7 @@ export function getRedditClient(): RedditClient {
     clientId: REDDIT_CLIENT_ID,
     clientSecret: REDDIT_CLIENT_SECRET,
     userAgent: REDDIT_USER_AGENT,
+    guard: getGuard(),
   });
   return client;
 }
