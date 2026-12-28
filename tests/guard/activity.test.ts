@@ -3,7 +3,7 @@ import { ACTIVITY_KEPT, callerName, type Activity } from "@/lib/guard/activity";
 import { Guard } from "@/lib/guard";
 import { emptyState } from "@/lib/guard/state";
 import { MemoryStore, UpstashStore } from "@/lib/guard/store";
-import { usagePage } from "@/lib/guard/usage-page";
+import { applyAction, groupCalls, usagePage } from "@/lib/guard/usage-page";
 import { RedditClient } from "@/lib/reddit/client";
 
 const SECRET = "s".repeat(43);
@@ -16,6 +16,8 @@ describe("who is calling", () => {
   const req = (q = "", meta?: object, ua = "Claude-User") => new Request(`http://x/mcp/s${q}`, { method: "POST", headers: { "user-agent": ua }, body: JSON.stringify({ params: meta ? { _meta: { "io.modelcontextprotocol/clientInfo": meta } } : {} }) });
   it("prefers a label, then the app's own name, then its user agent", async () => {
     expect(await callerName(req("?from=job-bot", { name: "claude-code" }))).toBe("job-bot");
+    const tagged = new Request("http://x/mcp/s", { method: "POST", headers: { "user-agent": "Claude-User" }, body: JSON.stringify({ params: { _meta: { "claudecode/toolUseId": "t" } } }) });
+    expect(await callerName(tagged)).toBe("Claude Code");
     expect(await callerName(req("", { name: "claude-code" }))).toBe("claude-code (Claude-User)");
     expect(await callerName(req())).toBe("Claude-User");
     expect(await callerName(req("?from=%3Cscript%3E"))).toBe("script");
@@ -71,22 +73,77 @@ describe("storage", () => {
   });
 });
 
+describe("search words", () => {
+  it("are saved only while the owner has them on, and deleted when turned off", async () => {
+    const { track, addRequest } = await import("@/lib/guard/activity");
+    const store = new MemoryStore(emptyState());
+    const search = () => track(() => store, "Search", async () => { addRequest("search"); }, { words: "zebra kettle" });
+    const press = (on: string) => store.update((s) => applyAction(s, T, new Map([["action", "words"], ["on", on]])));
+    await search();
+    expect(JSON.stringify(await store.readActivity())).not.toContain("zebra");
+    await press("1");
+    await search();
+    expect((await store.readActivity())[0].words).toBe("zebra kettle");
+    await store.forgetWords();
+    expect(await store.readActivity()).toHaveLength(2);
+    expect(JSON.stringify(await store.readActivity())).not.toContain("zebra");
+  });
+  it("turning them off through the page deletes them", async () => {
+    vi.stubEnv("MCP_PATH_SECRET", SECRET);
+    const { POST } = await import("@/app/usage/[secret]/route");
+    const { getGuard } = await import("@/lib/guard");
+    await getGuard().store.addActivity(call({ words: "zebra" }));
+    const f = new FormData(); f.set("action", "words"); f.set("on", "0");
+    expect((await POST(new Request("http://x", { method: "POST", body: f }), { params: Promise.resolve({ secret: SECRET }) })).status).toBe(303);
+    expect(JSON.stringify(await getGuard().store.readActivity())).not.toContain("zebra");
+  });
+});
+
 describe("usage page", () => {
-  const calls = [call(), call({ from: "nightly", what: "Permission for its own request", outcome: "daily_limit", at: T - 86_400_000, job: "n-1", requests: [{ kind: "link", sent: false, result: "daily_limit" }] })];
-  const list = (h: string) => h.slice(h.indexOf('id="calls"'));
-  it("lists callers and filters by caller or day", () => {
-    const all = usagePage(emptyState(), T, true, "", { calls });
-    expect(all).toContain('href="?from=nightly#calls"');
-    expect(list(all).match(/<details>/g)).toHaveLength(2);
-    const one = list(usagePage(emptyState(), T, true, "", { calls, from: "nightly" }));
-    expect(one).toContain("not sent, daily_limit");
-    expect(one).toContain("Job: n-1");
-    expect(one.match(/<details>/g)).toHaveLength(1);
-    expect(list(usagePage(emptyState(), T, true, "", { calls, day: "2027-01-05" }))).not.toContain("nightly");
+  const min = 60_000;
+  const calls = [
+    call({ at: T - min, what: "Read 3 threads" }), call({ at: T - 2 * min, words: "travel backpack" }),
+    call({ at: T - 60 * min, words: "older question" }),
+    call({ at: T - 3 * min, from: "nightly", what: "Asked to send a request", outcome: "daily_limit", job: "n-1", requests: [{ kind: "link", sent: false, result: "daily_limit" }] }),
+    call({ at: T - 3 * 86_400_000, from: "old-app" }),
+  ];
+  const list = (v: object) => { const h = usagePage(emptyState(), T, true, "", { calls, ...v }); return h.slice(h.indexOf('id="activity"'), h.indexOf("<h2>By day")); };
+  const groups = (h: string) => h.match(/class="group"/g)?.length ?? 0;
+
+  it("groups calls into questions, titled by their search words", () => {
+    expect(groupCalls(calls).map((g) => g.length)).toEqual([2, 1, 1, 1]);
+    const h = list({});
+    expect(groups(h)).toBe(3); // the 3-day-old one is outside the last 24 hours
+    expect(h).toContain("“travel backpack”");
+    expect(h).toContain("Job n-1");
+    expect(h).toContain("not sent, because the daily limit was reached");
+  });
+  it("says in plain words who used the requests, including any without details", () => {
+    const s = emptyState();
+    s.hours[String(Math.floor(T / 3600_000))] = { upthread: 9 };
+    const h = usagePage(s, T, true, "", { calls: [call(), call({ from: "Claude Code" }), call({ from: "nightly", via: "script" }), call({ from: "Upthread setup page", via: "setup" })] });
+    const top = h.slice(h.indexOf("Where requests came from"), h.indexOf("Daily limits"));
+    for (const t of ["A Claude Code session", "A Claude chat", "asks here for permission first", "Not one of your projects", '<span class="n">5</span><div><b>No details recorded']) expect(top).toContain(t);
+  });
+  it("uses the owner's names for the limits, escaped", () => {
+    const s = emptyState();
+    applyAction(s, T, new Map([["action", "names"], ["jobs", "<b>My app"], ["other", " "]]));
+    const h = usagePage(s, T, true);
+    expect(h).toContain("&#60;b&#62;My app");
+    expect(h).toContain("Other scripts");
+    expect(h).not.toContain("<b>My app");
+  });
+  it("filters by caller, period, day and problems, and keeps the other choices in each link", () => {
+    expect(groups(list({ period: "all" }))).toBe(4);
+    expect(groups(list({ from: "nightly" }))).toBe(1);
+    expect(groups(list({ problems: true }))).toBe(1);
+    expect(groups(list({ day: "2027-01-02" }))).toBe(1);
+    expect(list({ from: "nightly", period: "7" })).toContain('href="?from=nightly&#38;period=7&#38;problems=1#activity"');
+    expect(list({ from: "nobody" })).toContain("Nothing matches");
   });
   it("escapes everything it shows, and still works when the list can't be loaded", () => {
-    const bad = usagePage(emptyState(), T, true, "", { calls: [call({ from: "<img src=x>", what: "<b>x" })], from: '"><script>alert(1)</script>' });
-    expect(bad).not.toMatch(/<img|<script>alert|<b>x/);
+    const bad = usagePage(emptyState(), T, true, "", { calls: [call({ from: "<img src=x>", what: "<b>x", words: "<i>w" })], from: '"><script>alert(1)</script>', day: '"><u>' });
+    expect(bad).not.toMatch(/<img|<script>alert|<b>x|<i>w|<u>/);
     const none = usagePage(emptyState(), T, true, "", { calls: null });
     expect(none).toContain("couldn't be loaded");
     expect(none).toContain("Pause everything");

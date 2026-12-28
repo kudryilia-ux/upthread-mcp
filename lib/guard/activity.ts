@@ -2,20 +2,24 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { GuardStore } from "./store";
 
 // Who made each call and how many Reddit requests it took, for the private usage page.
-// Never search words, thread IDs, addresses, keys or Reddit content.
+// Search words only if the owner turns that on. Never thread IDs, addresses, keys or Reddit content.
 
 export interface RequestRecord { kind: "login" | "search" | "thread" | "link"; sent: boolean; result: string }
 export interface Activity {
   at: number;
   /** A label from the connector address (?from=…), the calling app's own name, or a script's name. */
   from: string;
+  /** How it reached us: Claude or another assistant, a script asking permission, or our own setup page. */
+  via?: "connector" | "script" | "setup";
   what: string;
   outcome: string;
   ms: number;
   requests: RequestRecord[];
   job?: string;
+  /** Kept only while the owner has "save search words" on. */
+  words?: string;
 }
-export const ACTIVITY_KEPT = 500;
+export const ACTIVITY_KEPT = 1000;
 
 const caller = new AsyncLocalStorage<string>();
 const current = new AsyncLocalStorage<Activity>();
@@ -27,6 +31,8 @@ export async function callerName(req: Request): Promise<string> {
   const label = clean(new URL(req.url).searchParams.get("from"));
   if (label) return label;
   const body = (await req.clone().json().catch(() => null)) as { params?: { _meta?: Record<string, { name?: unknown } | undefined> } } | null;
+  // Claude Code tags its calls; a Claude chat doesn't.
+  if (Object.keys(body?.params?._meta ?? {}).some((k) => k.startsWith("claudecode/"))) return "Claude Code";
   const app = clean(body?.params?._meta?.["io.modelcontextprotocol/clientInfo"]?.name);
   const agent = clean(req.headers.get("user-agent")?.split(/[/ ]/)[0]);
   if (app && agent && app.toLowerCase() !== agent.toLowerCase()) return clean(`${app} (${agent})`);
@@ -36,12 +42,17 @@ export const withCaller = <T>(name: string, run: () => T): T => caller.run(name,
 
 export async function saveActivity(store: GuardStore, a: Activity): Promise<void> {
   // Only a record for people to read: losing one must never fail a call.
+  if (a.words !== undefined) {
+    const on = await store.read().then((s) => s.saveWords, () => false);
+    if (on) a.words = a.words.slice(0, 120);
+    else delete a.words;
+  }
   await store.addActivity(a).catch(() => console.error("[upthread] activity=not_saved"));
 }
 
 /** Runs one call and records it afterwards. A call that never tried to contact Reddit isn't recorded. */
-export async function track<T>(getStore: () => GuardStore, what: string, run: () => Promise<T>, from = caller.getStore() ?? "Unknown"): Promise<T> {
-  const a: Activity = { at: Date.now(), from, what, outcome: "ok", ms: 0, requests: [] };
+export async function track<T>(getStore: () => GuardStore, what: string, run: () => Promise<T>, { from = caller.getStore() ?? "Unknown", via = "connector", words }: { from?: string; via?: Activity["via"]; words?: string } = {}): Promise<T> {
+  const a: Activity = { ...(words === undefined ? {} : { words }), at: Date.now(), from, via, what, outcome: "ok", ms: 0, requests: [] };
   try {
     return await current.run(a, run);
   } catch (e) {

@@ -9,6 +9,7 @@ export interface GuardStore {
   addActivity(a: Activity): Promise<void>;
   /** Newest first. */
   readActivity(): Promise<Activity[]>;
+  forgetWords(): Promise<void>;
 }
 
 export class GuardStoreError extends Error {
@@ -32,11 +33,15 @@ export class MemoryStore implements GuardStore {
   async readActivity() {
     return structuredClone(this.activity);
   }
+  async forgetWords() {
+    this.activity.forEach((a) => delete a.words);
+  }
 }
 
 const KEY = "upthread:guard:v1";
 const ACTIVITY_KEY = "upthread:activity:v1";
 const PUSH = "redis.call('LPUSH',KEYS[1],ARGV[1]) redis.call('LTRIM',KEYS[1],0,ARGV[2]) return 1";
+const REPLACE = "redis.call('DEL',KEYS[1]) redis.call('RPUSH',KEYS[1],unpack(ARGV)) return 1";
 const SWAP = "local c=redis.call('GET',KEYS[1]) or '' if c==ARGV[1] then redis.call('SET',KEYS[1],ARGV[2]) return 1 end return 0";
 const TRIES = 40;
 
@@ -94,6 +99,13 @@ export class UpstashStore implements GuardStore {
         return [];
       }
     });
+  }
+
+  async forgetWords() {
+    const rows = await this.readActivity();
+    if (!rows.some((a) => a.words !== undefined)) return;
+    rows.forEach((a) => delete a.words);
+    await this.command(["EVAL", REPLACE, 1, ACTIVITY_KEY, ...rows.map((a) => JSON.stringify(a))]);
   }
 
   /** Updates from this copy run one at a time, so only other copies can collide. */

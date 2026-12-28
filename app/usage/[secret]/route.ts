@@ -18,7 +18,7 @@ const view = async (req: Request, error = "") => {
   const { store } = getGuard();
   const [s, calls] = await Promise.all([store.read(), store.readActivity().catch(() => null)]);
   const q = new URL(req.url).searchParams;
-  return usagePage(s, Date.now(), store.shared, error, { calls, from: q.get("from"), day: q.get("day") });
+  return usagePage(s, Date.now(), store.shared, error, { calls, from: q.get("from"), day: q.get("day"), period: q.get("period"), problems: q.get("problems") === "1" });
 };
 
 export async function GET(req: Request, ctx: Context): Promise<Response> {
@@ -38,6 +38,7 @@ export async function POST(req: Request, ctx: Context): Promise<Response> {
   try {
     const ok = await store.update((s) => applyAction(s, Date.now(), form));
     if (!ok) return page(await view(req, "That change wasn't valid, so nothing was saved."), 400);
+    if (form.get("action") === "words" && form.get("on") !== "1") await store.forgetWords();
   } catch {
     return page(usagePage(emptyState(), Date.now(), store.shared, DOWN), 503);
   }

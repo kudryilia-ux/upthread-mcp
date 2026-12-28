@@ -21,7 +21,7 @@ const LOGIN: Record<SetupStatus["redditLogin"], [boolean, string]> = {
 };
 
 export default async function SetupPage() {
-  const s = await track(() => getGuard().store, "Setup check", () => checkSetup(process.env, getRedditClient), "Upthread home page");
+  const s = await track(() => getGuard().store, "Setup check", () => checkSetup(process.env, getRedditClient), { from: "Upthread setup page", via: "setup" });
   const rows: [boolean, string][] = [
     PASSWORD[s.password],
     s.redditSettings === "ok"

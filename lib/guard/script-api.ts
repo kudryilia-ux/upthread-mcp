@@ -31,12 +31,15 @@ export async function handleScriptRequest(req: Request, guard: Guard): Promise<R
   const r = parsed.data;
   if (r.action === "report") {
     const recorded = await guard.report(r.app, r.outcome, { probe: r.probe, resetSeconds: r.reset_seconds });
+    if (r.outcome !== "ok") {
+      await saveActivity(guard.store, { at: Date.now(), from: r.app, via: "script", what: "Reported a problem", outcome: r.outcome, ms: 0, requests: [{ kind: "link", sent: false, result: `reported:${r.outcome}` }] });
+    }
     return recorded ? json(200, { recorded }) : json(503, { recorded, code: "unavailable", message: "The outcome couldn't be recorded. Stop calling Reddit if it was a block." });
   }
   const d = await guard.ask(r.lane, r.app, r.login, { job: r.job, need: r.need });
   const result = d.ok ? "allowed" : d.code;
   await saveActivity(guard.store, {
-    at: Date.now(), from: r.app, what: "Permission for its own request", outcome: result, ms: 0,
+    at: Date.now(), from: r.app, via: "script", what: "Asked to send a request", outcome: result, ms: 0,
     requests: [{ kind: r.login ? "login" : "link", sent: d.ok, result }], ...(r.job ? { job: r.job } : {}),
   });
   if (d.ok) return json(200, { send: true, wait_ms: d.waitMs, probe: d.probe, remaining: d.remaining, limit: d.limit });

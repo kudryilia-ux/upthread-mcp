@@ -55,6 +55,6 @@ export function registerSearchReddit(server: McpServer, getSource: () => Discuss
       inputSchema: searchRedditInput,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    (args) => track(() => getGuard().store, "Search", () => runSearchReddit(args, getSource)),
+    (args) => track(() => getGuard().store, "Search", () => runSearchReddit(args, getSource), { words: args.query }),
   );
 }
