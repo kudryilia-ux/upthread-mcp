@@ -1,5 +1,5 @@
 import { isAuthorizedSecret, notFound } from "@/lib/gate";
-import { callerName, withCaller } from "@/lib/guard/activity";
+import { identify, withCaller } from "@/lib/guard/activity";
 import { createUpthreadHandler } from "@/lib/server";
 
 const handler = createUpthreadHandler();
@@ -13,8 +13,8 @@ async function handle(req: Request, { params }: Context): Promise<Response> {
   // which also keeps the secret out of everything downstream of the gate.
   const url = new URL(req.url);
   url.pathname = "/mcp";
-  const from = await callerName(req);
-  return withCaller(from, () => handler(new Request(url, req)));
+  const { who, req: cleaned } = await identify(req);
+  return withCaller(who, () => handler(new Request(url, cleaned)));
 }
 
 export { handle as DELETE, handle as GET, handle as OPTIONS, handle as PATCH, handle as POST, handle as PUT };

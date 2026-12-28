@@ -97,7 +97,9 @@ Upthread sends at most 30 requests a minute and 250 in any 24 hours. A search is
 
 **Your usage page** is your connector address with `/usage/` in place of `/mcp/`. When the daily limit is reached, work already under way may finish (up to 40% extra), but new work can't start until some of the allowance frees up. A chat question counts as finished after 10 quiet minutes. A block stops everything at once. The page shows requests by day, and lets you change the limits, add 100 for a day, pause, or resume early after a block. Keep its address private too.
 
-**See who is calling.** The page groups calls that came close together, which is usually one question. Open a group to see its calls and the Reddit requests behind each. You can filter by caller, period or problems. Claude usually only says which app it is, not which chat or project. To name one, give it its own connector address ending in `?from=`, such as `/mcp/<your password>?from=my-project`.
+**See who is calling.** The page groups calls that came close together, which is usually one question. Open a group to see its calls and the Reddit requests behind each. You can filter by caller, period or problems. Claude usually only says which app it is, not which chat or project. A Claude Code hook can add the project's name to each call, as an extra `upthread_project` argument, which Upthread removes before running the tool. To name any other connection, give it its own connector address ending in `?from=`, such as `/mcp/<your password>?from=my-project`.
+
+**Unexpected use is flagged.** A caller the page hasn't seen before is marked as new until you confirm it. The page also compares Reddit's own count for your app with the requests it allowed, and warns you when something used Reddit without asking. It can only notice this when Upthread or a connected script contacts Reddit in the same 10 minutes.
 
 **Search words are off by default.** Turn on **Save search words** under Settings to see what each search was for. They're kept in your own database with the last 1,000 calls. Turning it off deletes them.
 
@@ -158,7 +160,7 @@ Scripts share an allowance of 50 requests in 24 hours. For large scheduled work,
 - `200` `{"send":true,"wait_ms":0,"probe":false,...}`: wait `wait_ms`, then send one request.
 - Anything else, or no answer: **don't send**, and report a failure. `code` is `daily_limit`, `busy`, `blocked`, `login_rejected`, `paused` or `unavailable`, with a readable `message` and `retry_at`.
 
-Then report what Reddit said: `{"action":"report","app":"my-script","outcome":"ok","probe":false}`, passing back the `probe` you were given. Outcomes: `ok`, `blocked` (a 403 for the whole app; stop, don't retry), `rate_limited` (429, with `reset_seconds`), `login_rejected`, `forbidden` (an unexplained 403), `error`.
+Then report what Reddit said: `{"action":"report","app":"my-script","outcome":"ok","probe":false}`, passing back the `probe` you were given. If you can, add `"used"` and `"reset_seconds"` from Reddit's `x-ratelimit-used` and `x-ratelimit-reset` headers, which helps spot unreported use. Outcomes: `ok`, `blocked` (a 403 for the whole app; stop, don't retry), `rate_limited` (429, with `reset_seconds`), `login_rejected`, `forbidden` (an unexplained 403), `error`.
 
 ### Local development
 

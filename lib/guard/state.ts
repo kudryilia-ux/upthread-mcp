@@ -23,6 +23,10 @@ export const STRIKES = 3; // unexplained 403s in a row that count as a block
 const PROBE_MS = 60_000;
 const HOUR = 3600_000;
 const MINUTE = 60_000;
+/** Reddit counts the whole app in fixed 10-minute windows, logins excluded (measured 2026-12-28). */
+export const WINDOW = 10 * MINUTE;
+/** Small differences come from requests that straddle two windows. */
+export const HIDDEN_MIN = 5;
 
 export type StopKind = "blocked" | "login" | "manual";
 export interface Stop {
@@ -49,13 +53,20 @@ export interface GuardState {
   /** Last login Reddit accepted, and the deployment it was for, so the public setup page needn't log in again. */
   /** The owner's own names for the allowances. */
   names: Partial<Record<Lane, string>>;
+  /** Callers the owner has confirmed: the name they send -> the name to show. */
+  callers: Record<string, string>;
+  /** Requests allowed in each of Reddit's 10-minute windows, to compare with Reddit's own count. */
+  windows: Record<string, number>;
+  windowsSince: number;
+  /** Requests Reddit counted in a window that nobody asked permission for. */
+  hidden: Record<string, number>;
   /** Owner's choice: show search words on the usage page. */
   saveWords: boolean;
   loginOk: { at: number; deploy: string } | null;
 }
 
 export const emptyState = (limits: Limits = DEFAULT_LIMITS): GuardState => ({
-  limits: structuredClone(limits), starts: [], nextSlot: 0, hours: {}, days: {}, lastSent: {}, jobs: {}, extra: {}, stop: null, strikes: 0, events: [], loginOk: null, saveWords: false, names: {},
+  limits: structuredClone(limits), starts: [], nextSlot: 0, hours: {}, days: {}, lastSent: {}, jobs: {}, extra: {}, stop: null, strikes: 0, events: [], loginOk: null, saveWords: false, names: {}, callers: {}, windows: {}, windowsSince: 0, hidden: {},
 });
 
 export type RefusalCode = "blocked" | "login_rejected" | "paused" | "daily_limit" | "busy";
@@ -90,6 +101,9 @@ function prune(s: GuardState, now: number) {
   for (const h of Object.keys(s.hours)) if (Number(h) < from) delete s.hours[h];
   for (const [j, at] of Object.entries(s.jobs)) if (at < now - JOB_MS) delete s.jobs[j];
   for (const d of Object.keys(s.days).sort().slice(0, -30)) delete s.days[d];
+  const windowNow = Math.floor(now / WINDOW);
+  for (const w of Object.keys(s.windows)) if (Number(w) < windowNow - 2) delete s.windows[w];
+  for (const w of Object.keys(s.hidden)) if (Number(w) < windowNow - 30 * 144) delete s.hidden[w];
   s.starts = s.starts.filter((t) => t > now - MINUTE);
 }
 
@@ -154,6 +168,11 @@ export function ask(s: GuardState, now: number, lane: Lane, app: string, login =
   const hour = (s.hours[String(Math.floor(start / HOUR))] ??= {});
   hour[lane] = (hour[lane] ?? 0) + 1;
   countDay(s, app, "sent", now);
+  if (!login) {
+    s.windowsSince ||= now;
+    const w = String(Math.floor(start / WINDOW));
+    s.windows[w] = (s.windows[w] ?? 0) + 1;
+  }
   s.lastSent[lane] = start;
   if (jobKey) s.jobs[jobKey] = start;
   if (probe) s.stop!.probeAt = start;
@@ -189,6 +208,23 @@ export function report(s: GuardState, now: number, app: string, outcome: Outcome
     s.strikes = 0;
     if (o.probe && s.stop && s.stop.kind !== "manual") { s.stop = null; note(s, now, "Test request worked. Running again."); }
   }
+}
+
+/** How many requests Reddit counted in its current window beyond the ones we allowed, if enough to matter. */
+export function unreported(s: GuardState, now: number, usedCount: number, resetSeconds: number): { window: string; count: number } | null {
+  const window = String(Math.round((now + resetSeconds * 1000) / WINDOW) - 1);
+  // A window that began before we started counting can't be judged.
+  if (!(window in s.windows) || Number(window) * WINDOW < s.windowsSince) return null;
+  const count = Math.floor(usedCount) - s.windows[window];
+  return count >= HIDDEN_MIN && count > (s.hidden[window] ?? 0) ? { window, count } : null;
+}
+export function hiddenSince(s: GuardState, from: number): { at: number; count: number }[] {
+  return Object.entries(s.hidden).map(([w, count]) => ({ at: Number(w) * WINDOW, count })).filter((h) => h.at + WINDOW > from).sort((a, b) => b.at - a.at);
+}
+export function setCaller(s: GuardState, from: string, name: string): boolean {
+  if (!from || from.length > 40 || Object.keys(s.callers).length >= 300) return false;
+  s.callers = { ...s.callers, [from]: name.trim().slice(0, 40) || from };
+  return true;
 }
 
 export function resume(s: GuardState, now: number) {

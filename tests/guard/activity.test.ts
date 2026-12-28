@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ACTIVITY_KEPT, callerName, type Activity } from "@/lib/guard/activity";
+import { ACTIVITY_KEPT, callerName, identify, type Activity } from "@/lib/guard/activity";
 import { Guard } from "@/lib/guard";
-import { addExtra, emptyState, setLimits, trip } from "@/lib/guard/state";
+import { addExtra, emptyState, hiddenSince, setLimits, trip, WINDOW } from "@/lib/guard/state";
 import { MemoryStore, UpstashStore } from "@/lib/guard/store";
 import { applyAction, groupCalls, sentence, usagePage } from "@/lib/guard/usage-page";
 import { RedditClient } from "@/lib/reddit/client";
@@ -33,10 +33,10 @@ describe("through the real connector", () => {
     const { POST } = await import("@/app/mcp/[secret]/route");
     const { getGuard } = await import("@/lib/guard");
     const res = await POST(new Request(`http://x/mcp/${SECRET}?from=my-project`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search_reddit_opinions_reviews", arguments: { query: "zebra kettle" } } }) }), { params: Promise.resolve({ secret: SECRET }) });
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search_reddit_opinions_reviews", arguments: { query: "zebra kettle", upthread_project: "retroid" } } }) }), { params: Promise.resolve({ secret: SECRET }) });
     await res.text();
     const saved = await getGuard().store.readActivity();
-    expect(saved).toMatchObject([{ from: "my-project", what: "Search", outcome: "ok", requests: [{ kind: "login", sent: true, result: "HTTP 200" }, { kind: "search", sent: true, result: "HTTP 200" }] }].map((a) => ({ ...a, requests: expect.arrayContaining(a.requests) })));
+    expect(saved).toMatchObject([{ from: "retroid", app: "my-project", what: "Search", outcome: "ok", requests: [{ kind: "login", sent: true, result: "HTTP 200" }, { kind: "search", sent: true, result: "HTTP 200" }] }].map((a) => ({ ...a, requests: expect.arrayContaining(a.requests) })));
     expect(JSON.stringify(saved)).not.toMatch(/zebra|kettle|sssss/);
   });
 });
@@ -70,6 +70,75 @@ describe("storage", () => {
     await store.addActivity(call());
     expect(await store.readActivity()).toEqual([call()]);
     expect(sent[0][1]).toMatch(/LPUSH.*LTRIM/);
+  });
+});
+
+describe("project names", () => {
+  const make = (args: object, headers = {}) => new Request("http://x/mcp/s", { method: "POST", headers: { "user-agent": "Claude-User", ...headers }, body: JSON.stringify({ method: "tools/call", params: { _meta: { "claudecode/toolUseId": "t" }, arguments: args } }) });
+  it("takes the project from the hook's extra argument and removes it", async () => {
+    const r = await identify(make({ query: "a", upthread_project: "retro <b>id" }, { "content-length": "999" }));
+    expect(r.who).toEqual({ from: "retro bid", app: "Claude Code" });
+    expect(((await r.req.json()) as { params: { arguments: object } }).params.arguments).toEqual({ query: "a" });
+    expect(r.req.headers.get("content-length")).toBeNull();
+  });
+  it("leaves every other request exactly as it was", async () => {
+    for (const q of [make({ query: "a" }), make({ query: "upthread_project" }), new Request("http://x/mcp/s")]) expect((await identify(q)).req).toBe(q);
+    const broken = new Request("http://x/mcp/s", { method: "POST", body: "{upthread_project" });
+    expect((await identify(broken)).req).toBe(broken);
+  });
+});
+
+describe("use that nobody reported", () => {
+  const start = Math.floor(T / WINDOW) * WINDOW;
+  class Shared extends MemoryStore { override readonly shared = true as never; }
+  const setup = async (allowed: number, since = start - WINDOW, Store = Shared as typeof MemoryStore) => {
+    const guard = new Guard(new Store({ ...emptyState(), windowsSince: since }), () => start + 60_000);
+    for (let i = 0; i < allowed; i++) await guard.ask("upthread", "upthread");
+    await guard.ask("upthread", "upthread", true); // a login, which Reddit doesn't count
+    return guard;
+  };
+  it("is noticed when Reddit's count is clearly higher than ours", async () => {
+    const guard = await setup(3);
+    for (const used of [3, 7]) await guard.report("upthread", "ok", { used, resetSeconds: 540 });
+    expect((await guard.store.read()).hidden).toEqual({});
+    for (const used of [20, 12]) await guard.report("upthread", "ok", { used, resetSeconds: 540 });
+    const s = await guard.store.read();
+    expect(hiddenSince(s, start - 1)).toEqual([{ at: start, count: 17 }]);
+    const h = usagePage(s, start + 60_000, true);
+    expect(h).toContain("Something used Reddit without telling this page");
+    expect(h).toContain("at least 17 requests");
+    expect(usagePage(s, start + 2 * 86_400_000, true)).not.toContain("without telling this page");
+  });
+  it("isn't guessed at for a window we weren't counting in", async () => {
+    const guard = await setup(0);
+    await guard.report("upthread", "ok", { used: 500, resetSeconds: 540 });
+    expect((await guard.store.read()).hidden).toEqual({});
+  });
+  it("raises no false alarm just after counting starts, or without a shared database", async () => {
+    for (const guard of [await setup(2, 0), await setup(2, start - WINDOW, MemoryStore)]) {
+      await guard.report("upthread", "ok", { used: 500, resetSeconds: 540 });
+      expect((await guard.store.read()).hidden).toEqual({});
+    }
+  });
+  it("never blocks anything", async () => {
+    const guard = await setup(1);
+    await guard.report("upthread", "ok", { used: 900, resetSeconds: 540 });
+    expect((await guard.ask("upthread", "upthread")).ok).toBe(true);
+  });
+});
+
+describe("new callers", () => {
+  it("are flagged until the owner confirms them, with the name they choose", () => {
+    const s = emptyState();
+    const calls = [call(), call({ from: "Claude Code" }), call({ from: "Upthread setup page", via: "setup" }), call({ from: "retroid", app: "Claude Code", via: "connector" })];
+    const page = () => usagePage(s, T, true, "", { calls });
+    expect(page().match(/New: /g)).toHaveLength(1);
+    expect(page()).toContain("New: retroid");
+    expect(page()).toContain("A project, using Claude Code");
+    expect(applyAction(s, T, new Map([["action", "caller"], ["from", "retroid"], ["name", "Retro <i>"]]))).toBe(true);
+    expect(page()).not.toContain("New: ");
+    expect(page()).toContain("Retro &#60;i&#62; searched Reddit");
+    expect(applyAction(s, T, new Map([["action", "caller"]]))).toBe(false);
   });
 });
 
@@ -123,7 +192,7 @@ describe("usage page", () => {
     s.hours[String(Math.floor(T / 3600_000))] = { upthread: 9 };
     const h = usagePage(s, T, true, "", { calls: [call(), call({ from: "Claude Code" }), call({ from: "nightly", via: "script" }), call({ from: "Upthread setup page", via: "setup" })] });
     const top = h.slice(h.indexOf("Who used Reddit"), h.indexOf("What they did"));
-    for (const t of ["A Claude Code session", "Most likely a Claude chat", "after asking here", "Upthread itself", 'Unknown</span><span class="n">5<']) expect(top).toContain(t);
+    for (const t of ["A Claude Code session that didn&#39;t say which project", "Most likely a Claude chat", "after asking here", "Upthread itself", 'Unknown</span><span class="n">5<']) expect(top).toContain(t);
   });
   it("uses the owner's names for the limits, escaped", () => {
     const s = emptyState();

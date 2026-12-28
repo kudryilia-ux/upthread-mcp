@@ -10,6 +10,8 @@ export interface Activity {
   /** A label from the connector address (?from=…), the calling app's own name, or a script's name. */
   from: string;
   /** How it reached us: Claude or another assistant, a script asking permission, or our own setup page. */
+  /** The assistant app, when `from` is a project inside it. */
+  app?: string;
   via?: "connector" | "script" | "setup";
   what: string;
   outcome: string;
@@ -21,7 +23,8 @@ export interface Activity {
 }
 export const ACTIVITY_KEPT = 1000;
 
-const caller = new AsyncLocalStorage<string>();
+export interface Caller { from: string; app?: string }
+const caller = new AsyncLocalStorage<Caller>();
 const current = new AsyncLocalStorage<Activity>();
 
 const clean = (v: unknown) => (typeof v === "string" ? v.replace(/[^\w .:/()-]/g, "").trim().slice(0, 40) : "");
@@ -38,7 +41,31 @@ export async function callerName(req: Request): Promise<string> {
   if (app && agent && app.toLowerCase() !== agent.toLowerCase()) return clean(`${app} (${agent})`);
   return app || agent || "Unknown";
 }
-export const withCaller = <T>(name: string, run: () => T): T => caller.run(name, run);
+export const withCaller = <T>(who: Caller, run: () => T): T => caller.run(who, run);
+
+/** An extra argument a Claude Code hook can add to say which project is asking. Never passed on to the tools. */
+const PROJECT = "upthread_project";
+/** Works out who is calling, and returns the request without the project argument. */
+export async function identify(req: Request): Promise<{ who: Caller; req: Request }> {
+  const name = await callerName(req);
+  const text = req.method === "POST" ? await req.clone().text().catch(() => "") : "";
+  if (!text.includes(PROJECT)) return { who: { from: name }, req };
+  try {
+    const body = JSON.parse(text) as { params?: { arguments?: Record<string, unknown> } };
+    const args = body.params?.arguments;
+    if (!args || !(PROJECT in args)) return { who: { from: name }, req };
+    const project = clean(args[PROJECT]);
+    delete args[PROJECT];
+    const headers = new Headers(req.headers);
+    headers.delete("content-length");
+    return {
+      who: project ? { from: project, app: name } : { from: name },
+      req: new Request(req.url, { method: "POST", headers, body: JSON.stringify(body), signal: req.signal }),
+    };
+  } catch {
+    return { who: { from: name }, req };
+  }
+}
 
 export async function saveActivity(store: GuardStore, a: Activity): Promise<void> {
   // Only a record for people to read: losing one must never fail a call.
@@ -51,8 +78,9 @@ export async function saveActivity(store: GuardStore, a: Activity): Promise<void
 }
 
 /** Runs one call and records it afterwards. A call that never tried to contact Reddit isn't recorded. */
-export async function track<T>(getStore: () => GuardStore, what: string, run: () => Promise<T>, { from = caller.getStore() ?? "Unknown", via = "connector", words }: { from?: string; via?: Activity["via"]; words?: string } = {}): Promise<T> {
-  const a: Activity = { ...(words === undefined ? {} : { words }), at: Date.now(), from, via, what, outcome: "ok", ms: 0, requests: [] };
+export async function track<T>(getStore: () => GuardStore, what: string, run: () => Promise<T>, { from, via = "connector", words }: { from?: string; via?: Activity["via"]; words?: string } = {}): Promise<T> {
+  const who = from ? { from } : caller.getStore() ?? { from: "Unknown" };
+  const a: Activity = { ...(words === undefined ? {} : { words }), at: Date.now(), ...who, via, what, outcome: "ok", ms: 0, requests: [] };
   try {
     return await current.run(a, run);
   } catch (e) {

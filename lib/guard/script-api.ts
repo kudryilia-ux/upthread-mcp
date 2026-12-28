@@ -17,6 +17,8 @@ const body = z.discriminatedUnion("action", [
     outcome: z.enum(["ok", "blocked", "login_rejected", "rate_limited", "forbidden", "error"]),
     probe: z.boolean().default(false),
     reset_seconds: z.number().min(0).max(3600).optional(),
+    /** Reddit's x-ratelimit-used header: lets the owner see use that nobody reported. */
+    used: z.number().min(0).max(1e6).optional(),
   }).strict(),
 ]);
 
@@ -30,7 +32,7 @@ export async function handleScriptRequest(req: Request, guard: Guard): Promise<R
   }
   const r = parsed.data;
   if (r.action === "report") {
-    const recorded = await guard.report(r.app, r.outcome, { probe: r.probe, resetSeconds: r.reset_seconds });
+    const recorded = await guard.report(r.app, r.outcome, { probe: r.probe, resetSeconds: r.reset_seconds, used: r.used });
     if (r.outcome !== "ok") {
       await saveActivity(guard.store, { at: Date.now(), from: r.app, via: "script", what: "Reported a problem", outcome: r.outcome, ms: 0, requests: [{ kind: "link", sent: false, result: `reported:${r.outcome}` }] });
     }
