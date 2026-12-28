@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { saveActivity } from "./activity";
 import type { Guard } from "./index";
 
 // For projects that call Reddit themselves: ask before every request (retries included), then report the answer.
@@ -33,6 +34,11 @@ export async function handleScriptRequest(req: Request, guard: Guard): Promise<R
     return recorded ? json(200, { recorded }) : json(503, { recorded, code: "unavailable", message: "The outcome couldn't be recorded. Stop calling Reddit if it was a block." });
   }
   const d = await guard.ask(r.lane, r.app, r.login, { job: r.job, need: r.need });
+  const result = d.ok ? "allowed" : d.code;
+  await saveActivity(guard.store, {
+    at: Date.now(), from: r.app, what: "Permission for its own request", outcome: result, ms: 0,
+    requests: [{ kind: r.login ? "login" : "link", sent: d.ok, result }], ...(r.job ? { job: r.job } : {}),
+  });
   if (d.ok) return json(200, { send: true, wait_ms: d.waitMs, probe: d.probe, remaining: d.remaining, limit: d.limit });
   return json(STATUS[d.code] ?? 503, { send: false, code: d.code, message: d.message, retry_at: d.retryAt === null ? null : new Date(d.retryAt).toISOString() });
 }

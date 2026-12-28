@@ -13,11 +13,19 @@ const page = (html: string, status = 200) => new Response(html, {
 const allowed = async ({ params }: Context) => isAuthorizedSecret((await params).secret, process.env.MCP_PATH_SECRET);
 const DOWN = "The shared counter's database didn't answer, so nothing below is current and nothing was changed. Reddit requests are refused until it's back.";
 
-export async function GET(_req: Request, ctx: Context): Promise<Response> {
+/** The call list is extra: if it can't be read, still show the limits and buttons. */
+const view = async (req: Request, error = "") => {
+  const { store } = getGuard();
+  const [s, calls] = await Promise.all([store.read(), store.readActivity().catch(() => null)]);
+  const q = new URL(req.url).searchParams;
+  return usagePage(s, Date.now(), store.shared, error, { calls, from: q.get("from"), day: q.get("day") });
+};
+
+export async function GET(req: Request, ctx: Context): Promise<Response> {
   if (!(await allowed(ctx))) return notFound();
   const { store } = getGuard();
   try {
-    return page(usagePage(await store.read(), Date.now(), store.shared));
+    return page(await view(req));
   } catch {
     return page(usagePage(emptyState(), Date.now(), store.shared, DOWN), 503);
   }
@@ -29,7 +37,7 @@ export async function POST(req: Request, ctx: Context): Promise<Response> {
   const form = await req.formData().catch(() => new FormData());
   try {
     const ok = await store.update((s) => applyAction(s, Date.now(), form));
-    if (!ok) return page(usagePage(await store.read(), Date.now(), store.shared, "That change wasn't valid, so nothing was saved."), 400);
+    if (!ok) return page(await view(req, "That change wasn't valid, so nothing was saved."), 400);
   } catch {
     return page(usagePage(emptyState(), Date.now(), store.shared, DOWN), 503);
   }

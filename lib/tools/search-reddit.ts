@@ -1,6 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { DiscussionSource } from "../source";
+import { getGuard } from "../guard";
+import { track } from "../guard/activity";
 import { formatSearchResults } from "../format/search";
 import { errorName, errorResult, logToolCall, textResult } from "./result";
 
@@ -53,6 +55,6 @@ export function registerSearchReddit(server: McpServer, getSource: () => Discuss
       inputSchema: searchRedditInput,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    (args) => runSearchReddit(args, getSource),
+    (args) => track(() => getGuard().store, "Search", () => runSearchReddit(args, getSource)),
   );
 }

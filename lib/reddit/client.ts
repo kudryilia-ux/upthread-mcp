@@ -1,4 +1,5 @@
 import { Guard } from "../guard";
+import { addRequest } from "../guard/activity";
 import { emptyState, type Lane } from "../guard/state";
 import { MemoryStore } from "../guard/store";
 import { BlockedError, CredentialsError, RateLimitedError, RequestRefusedError, ThreadUnavailableError, UpstreamError } from "./errors";
@@ -11,6 +12,9 @@ const LANE: Lane = "upthread";
 /** Reddit's stated reasons for a 403 that concern one community, not our app. */
 const COMMUNITY_REASONS = new Set(["private", "quarantined", "gold_only", "banned", "restricted"]);
 type Kind = "api" | "login" | "website";
+const DAY_MS = 24 * 3600_000;
+/** Settings only change with a new deployment, so a login that worked stays proven until then. */
+const deploy = () => process.env.VERCEL_DEPLOYMENT_ID ?? "local";
 
 export interface RedditClientOptions {
   clientId: string;
@@ -97,6 +101,10 @@ export class RedditClient {
     const now = this.opts.now();
     if (this.lastFailedCheck && now - this.lastFailedCheck.at < 60_000) return this.lastFailedCheck.result;
     try {
+      // The setup page is public, so a visit must not cost a Reddit request each time.
+      const s = await this.opts.guard.store.read().catch(() => null);
+      if (!s || s.stop) return "stopped";
+      if (s.loginOk && s.loginOk.deploy === deploy() && now - s.loginOk.at < DAY_MS) return "ok";
       await this.getToken();
       this.lastFailedCheck = null;
       return "ok";
@@ -187,6 +195,8 @@ export class RedditClient {
       await this.opts.guard.report(LANE, "login_rejected");
       throw new CredentialsError();
     }
+    const at = this.opts.now();
+    await this.opts.guard.store.update((s) => { s.loginOk = { at, deploy: deploy() }; }).catch(() => {});
     this.token = { value: body.access_token, expiresAt: this.opts.now() + (body.expires_in ?? 3600) * 1000 };
     return this.token.value;
   }
@@ -194,15 +204,23 @@ export class RedditClient {
   /** The only place that contacts Reddit. Every request, including logins and retries, needs the guard's permission. */
   private async send(url: string, init: RequestInit, kind: Kind = "api"): Promise<Response> {
     const { guard } = this.opts;
+    const path = new URL(url).pathname;
+    const record = addRequest(kind === "login" ? "login" : path.startsWith("/comments/") ? "thread" : path === "/search" ? "search" : "link");
     const permit = await guard.ask(LANE, LANE, kind === "login");
-    if (!permit.ok) throw new RequestRefusedError(permit.code, permit.message);
+    if (!permit.ok) {
+      record.result = permit.code;
+      throw new RequestRefusedError(permit.code, permit.message);
+    }
     if (permit.waitMs > 0) await this.opts.sleep(permit.waitMs);
     if (permit.waitMs > 1000) await guard.checkStillOpen(permit.probe);
 
     let res: Response;
+    record.sent = true;
     try {
       res = await this.opts.fetch(url, { ...init, signal: AbortSignal.timeout(this.opts.timeoutMs) });
+      record.result = `HTTP ${res.status}`;
     } catch (e) {
+      record.result = "no answer";
       await guard.report(LANE, "error");
       const name = (e as { name?: string })?.name;
       throw new UpstreamError(name === "TimeoutError" || name === "AbortError" ? "timeout" : "network error");

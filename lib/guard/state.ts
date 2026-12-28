@@ -46,10 +46,12 @@ export interface GuardState {
   stop: Stop | null;
   strikes: number;
   events: { at: number; text: string }[];
+  /** Last login Reddit accepted, and the deployment it was for, so the public setup page needn't log in again. */
+  loginOk: { at: number; deploy: string } | null;
 }
 
 export const emptyState = (limits: Limits = DEFAULT_LIMITS): GuardState => ({
-  limits: structuredClone(limits), starts: [], nextSlot: 0, hours: {}, days: {}, lastSent: {}, jobs: {}, extra: {}, stop: null, strikes: 0, events: [],
+  limits: structuredClone(limits), starts: [], nextSlot: 0, hours: {}, days: {}, lastSent: {}, jobs: {}, extra: {}, stop: null, strikes: 0, events: [], loginOk: null,
 });
 
 export type RefusalCode = "blocked" | "login_rejected" | "paused" | "daily_limit" | "busy";
@@ -157,6 +159,7 @@ export function ask(s: GuardState, now: number, lane: Lane, app: string, login =
 export function trip(s: GuardState, now: number, kind: StopKind, app: string) {
   const since = s.stop && s.stop.kind === kind ? s.stop.since : now;
   if (s.stop?.kind === "manual" && kind !== "manual") return; // a person's pause is never replaced by a timed one
+  if (kind === "login") s.loginOk = null;
   s.stop = { kind, since, until: kind === "manual" ? null : now + STOP_MS, app, probeAt: null };
   note(s, now, kind === "manual" ? "Paused by hand" : `${kind === "blocked" ? "Reddit blocked a request" : "Reddit rejected the login"} (from ${app}). Everything stopped.`);
 }

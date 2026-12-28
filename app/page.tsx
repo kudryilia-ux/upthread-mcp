@@ -1,3 +1,5 @@
+import { getGuard } from "@/lib/guard";
+import { track } from "@/lib/guard/activity";
 import { getRedditClient } from "@/lib/reddit";
 import { checkSetup, type SetupStatus } from "@/lib/setup-check";
 
@@ -19,7 +21,7 @@ const LOGIN: Record<SetupStatus["redditLogin"], [boolean, string]> = {
 };
 
 export default async function SetupPage() {
-  const s = await checkSetup(process.env, getRedditClient);
+  const s = await track(() => getGuard().store, "Setup check", () => checkSetup(process.env, getRedditClient), "Upthread home page");
   const rows: [boolean, string][] = [
     PASSWORD[s.password],
     s.redditSettings === "ok"

@@ -1,4 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
+import { setOutcome } from "../guard/activity";
 import { RedditError, RequestRefusedError } from "../reddit/errors";
 
 export const textResult = (text: string): CallToolResult => ({ content: [{ type: "text", text }] });
@@ -21,6 +22,7 @@ export const errorName = (err: unknown) =>
  * Callers must only pass counts and error types: never queries, inputs, URLs, secrets or Reddit content.
  */
 export function logToolCall(tool: string, fields: Record<string, string | number>, startedAt: number) {
+  setOutcome([fields.outcome, fields.error ?? fields.errors].filter(Boolean).join(": "));
   const line = [`[upthread] tool=${tool}`, ...Object.entries(fields).map(([k, v]) => `${k}=${v}`), `ms=${Date.now() - startedAt}`].join(" ");
   if (fields.outcome === "ok") console.info(line);
   else console.error(line);
