@@ -27,12 +27,6 @@ export class UpstreamError extends RedditError {
   }
 }
 
-export class AccessDeniedError extends RedditError {
-  override name = "AccessDeniedError";
-  constructor(status: number) {
-    super(`Reddit refused the request (HTTP ${status}); the server owner should check the app's approval and User-Agent.`);
-  }
-}
 
 export class ThreadUnavailableError extends RedditError {
   override name = "ThreadUnavailableError";
@@ -52,5 +46,24 @@ export class ShareLinkError extends RedditError {
   override name = "ShareLinkError";
   constructor(input: string) {
     super(`Couldn't resolve share link ${input}. Pass the full reddit.com URL.`);
+  }
+}
+
+/** Our own limit or stop switch said no: nothing was sent to Reddit. */
+export class RequestRefusedError extends RedditError {
+  override name = "RequestRefusedError";
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
+
+/** Reddit refused this request in a way that means the whole app is blocked. */
+export class BlockedError extends RedditError {
+  override name = "BlockedError";
+  constructor(status: number) {
+    super(
+      `BLOCKED: Reddit refused the request (HTTP ${status}, a block on the whole app, not on one thread). All Reddit requests are now ` +
+      "stopped for every project. Don't retry. Tell the user that Reddit blocked the connection and was not checked, then continue with other sources.",
+    );
   }
 }

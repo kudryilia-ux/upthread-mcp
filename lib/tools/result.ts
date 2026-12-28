@@ -1,5 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { RedditError } from "../reddit/errors";
+import { RedditError, RequestRefusedError } from "../reddit/errors";
 
 export const textResult = (text: string): CallToolResult => ({ content: [{ type: "text", text }] });
 
@@ -14,7 +14,7 @@ export function errorResult(err: unknown): CallToolResult {
 
 /** Error type for logs: our error class name, or a generic label. Never the message. */
 export const errorName = (err: unknown) =>
-  err instanceof RedditError ? err.name : `unexpected:${err instanceof Error ? err.name : typeof err}`;
+  err instanceof RequestRefusedError ? `${err.name}:${err.code}` : err instanceof RedditError ? err.name : `unexpected:${err instanceof Error ? err.name : typeof err}`;
 
 /**
  * One log line per tool call, e.g. `[upthread] tool=read_reddit_threads outcome=partial threads_ok=1 ms=412`.

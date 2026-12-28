@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { runSearchReddit, searchRedditInput, SEARCH_REDDIT_DESCRIPTION } from "@/lib/tools/search-reddit";
 import { CredentialsError, RateLimitedError } from "@/lib/reddit/errors";
 import { listing, rawPost } from "../fixtures/reddit";
+import { redditSource } from "@/lib/source";
 
 describe("search_reddit", () => {
   it("applies defaults: relevance, all, 15", () => {
@@ -10,8 +11,8 @@ describe("search_reddit", () => {
 
   it("offers only relevance and new as sorts (top and comments return junk for topics)", () => {
     expect(searchRedditInput.parse({ query: "x", sort: "new" }).sort).toBe("new");
-    expect(() => searchRedditInput.parse({ query: "x", sort: "top" })).toThrow();
-    expect(() => searchRedditInput.parse({ query: "x", sort: "comments" })).toThrow();
+    for (const sort of ["top", "hot", "comments"]) expect(searchRedditInput.parse({ query: "x", sort }).sort).toBe("relevance");
+    expect(() => searchRedditInput.parse({ query: "x", sort: "nonsense" })).toThrow();
   });
 
   it("tells Claude to use 2–4 key words in the query parameter itself", () => {
@@ -27,7 +28,7 @@ describe("search_reddit", () => {
 
   it("returns formatted text on success", async () => {
     const get = vi.fn(async () => listing([rawPost()]));
-    const res = await runSearchReddit(searchRedditInput.parse({ query: "XM5" }), () => ({ get }));
+    const res = await runSearchReddit(searchRedditInput.parse({ query: "XM5" }), () => redditSource({ get, resolveShareLink: vi.fn() }));
     expect(res.isError).toBeFalsy();
     expect(res.content[0]).toMatchObject({ type: "text" });
     expect((res.content[0] as { text: string }).text).toContain("[1abc2de]");
@@ -38,16 +39,16 @@ describe("search_reddit", () => {
       throw new CredentialsError();
     });
     expect(res).toEqual({ isError: true, content: [{ type: "text", text: new CredentialsError().message }] });
-    const rl = await runSearchReddit(searchRedditInput.parse({ query: "XM5" }), () => ({
-      get: async () => { throw new RateLimitedError(9); },
+    const rl = await runSearchReddit(searchRedditInput.parse({ query: "XM5" }), () => redditSource({
+      get: async () => { throw new RateLimitedError(9); }, resolveShareLink: vi.fn(),
     }));
     expect((rl.content[0] as { text: string }).text).toContain("~9s");
   });
 
   it("hides unexpected error details and logs only the error name", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    const res = await runSearchReddit(searchRedditInput.parse({ query: "XM5" }), () => ({
-      get: async () => { throw new Error("secret-ish internal detail"); },
+    const res = await runSearchReddit(searchRedditInput.parse({ query: "XM5" }), () => redditSource({
+      get: async () => { throw new Error("secret-ish internal detail"); }, resolveShareLink: vi.fn(),
     }));
     expect(res.isError).toBe(true);
     expect(JSON.stringify(res)).not.toContain("secret-ish");

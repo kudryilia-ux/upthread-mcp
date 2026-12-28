@@ -4,6 +4,7 @@ import { SOURCE_NOTE } from "@/lib/format/common";
 import { readThreadsInput, runReadThreads } from "@/lib/tools/read-threads";
 import type { PostSummary } from "@/lib/reddit/types";
 import { listing, rawComment, rawPost } from "../fixtures/reddit";
+import { redditSource } from "@/lib/source";
 
 const post = (o: Partial<PostSummary> = {}): PostSummary => ({
   id: "1abc2de", title: "t", subreddit: "s", flair: null, score: 1, upvoteRatio: 1, numComments: 1, createdUtc: 1741910400,
@@ -30,11 +31,11 @@ describe("source note (how to weigh Reddit as evidence)", () => {
     const get = vi.fn(async (path: string) => [listing([rawPost({ id: path.split("/").pop() })]), listing([rawComment()])]);
     vi.spyOn(console, "info").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
-    const ok = await runReadThreads(readThreadsInput.parse({ threads: ["aaa", "bbb"] }), () => ({ get, resolveShareLink: vi.fn() }));
+    const ok = await runReadThreads(readThreadsInput.parse({ threads: ["aaa", "bbb"] }), () => redditSource({ get, resolveShareLink: vi.fn() }));
     const text = (ok.content[0] as { text: string }).text;
     expect(text.startsWith(SOURCE_NOTE)).toBe(true);
     expect(text.split(SOURCE_NOTE)).toHaveLength(2);
-    const bad = await runReadThreads(readThreadsInput.parse({ threads: ["not a thread"] }), () => ({ get, resolveShareLink: vi.fn() }));
+    const bad = await runReadThreads(readThreadsInput.parse({ threads: ["not a thread"] }), () => redditSource({ get, resolveShareLink: vi.fn() }));
     expect((bad.content[0] as { text: string }).text).not.toContain(SOURCE_NOTE);
     vi.restoreAllMocks();
   });

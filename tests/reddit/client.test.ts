@@ -153,9 +153,7 @@ describe("RedditClient final-review fixes", () => {
     const { client } = setup([token(), json({ reason: "blocked" }, 403)]);
     const err = (await client.get("/search", { q: "x" }).catch((e) => e)) as Error;
     expect(err).not.toBeInstanceOf(ThreadUnavailableError);
-    expect(err.message).toBe(
-      "Reddit refused the request (HTTP 403); the server owner should check the app's approval and User-Agent.",
-    );
+    expect(err.message).toMatch(/^BLOCKED: .*Don't retry/);
   });
 
   it("still reports 403/404 on /comments/<id> as an unavailable thread", async () => {
@@ -248,7 +246,7 @@ describe("RedditClient v1.1 review fixes", () => {
     expect(await client.checkCredentials()).toBe("rejected");
     expect(calls).toHaveLength(1);
     clock.t += 61_000;
-    expect(await client.checkCredentials()).toBe("rejected");
-    expect(calls).toHaveLength(2);
+    expect(await client.checkCredentials()).toBe("stopped"); // the rejected login stopped everything
+    expect(calls).toHaveLength(1);
   });
 });
