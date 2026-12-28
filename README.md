@@ -97,7 +97,11 @@ Upthread sends at most 30 requests a minute and 250 in any 24 hours. A search is
 
 **Your usage page** is your connector address with `/usage/` in place of `/mcp/`. When the daily limit is reached, work already under way may finish (up to 40% extra), but new work can't start until some of the allowance frees up. A chat question counts as finished after 10 quiet minutes. A block stops everything at once. The page shows requests by day, and lets you change the limits, add 100 for a day, pause, or resume early after a block. Keep its address private too.
 
-**Connect a database (recommended).** Vercel can run several copies of your app at once, and they need one shared count. In Vercel: your project → **Storage** → **Create Database** → **Upstash for Redis** → free plan → connect it to the project, then redeploy. It stores only counts, times and block status, never searches or Reddit content. If it can't be reached, Upthread doesn't contact Reddit. Without a database, each copy counts separately and the usage page says so.
+**See who is calling.** The page groups calls that came close together, which is usually one question. Open a group to see its calls and the Reddit requests behind each. You can filter by caller, period or problems. Claude usually only says which app it is, not which chat or project. To name one, give it its own connector address ending in `?from=`, such as `/mcp/<your password>?from=my-project`.
+
+**Search words are off by default.** Turn on **Save search words** under Settings to see what each search was for. They're kept in your own database with the last 1,000 calls. Turning it off deletes them.
+
+**Connect a database (recommended).** Vercel can run several copies of your app at once, and they need one shared count. In Vercel: your project → **Storage** → **Create Database** → **Upstash for Redis** → free plan → connect it to the project, then redeploy. It stores counts, limits, block status, and the last 1,000 calls: when, which app called, what kind of call and how it went. Search words are stored only if you turn that on. It never stores thread links or Reddit content. If it can't be reached, Upthread doesn't contact Reddit. Without a database, each copy counts separately and the usage page says so.
 
 ## Privacy and safety
 

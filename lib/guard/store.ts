@@ -1,3 +1,4 @@
+import { ACTIVITY_KEPT, type Activity } from "./activity";
 import type { GuardState } from "./state";
 
 /** Applies a change to the shared state as one step: concurrent callers never see or overwrite half a change. */
@@ -5,6 +6,10 @@ export interface GuardStore {
   readonly shared: boolean;
   read(): Promise<GuardState>;
   update<T>(change: (s: GuardState) => T): Promise<T>;
+  addActivity(a: Activity): Promise<void>;
+  /** Newest first. */
+  readActivity(): Promise<Activity[]>;
+  forgetWords(): Promise<void>;
 }
 
 export class GuardStoreError extends Error {
@@ -14,6 +19,7 @@ export class GuardStoreError extends Error {
 /** One server copy only. Used in tests, local development, and installs without a database. */
 export class MemoryStore implements GuardStore {
   readonly shared = false;
+  private activity: Activity[] = [];
   constructor(private state: GuardState) {}
   async read() {
     return structuredClone(this.state);
@@ -21,9 +27,21 @@ export class MemoryStore implements GuardStore {
   async update<T>(change: (s: GuardState) => T): Promise<T> {
     return change(this.state);
   }
+  async addActivity(a: Activity) {
+    this.activity = [a, ...this.activity].slice(0, ACTIVITY_KEPT);
+  }
+  async readActivity() {
+    return structuredClone(this.activity);
+  }
+  async forgetWords() {
+    this.activity.forEach((a) => delete a.words);
+  }
 }
 
 const KEY = "upthread:guard:v1";
+const ACTIVITY_KEY = "upthread:activity:v1";
+const PUSH = "redis.call('LPUSH',KEYS[1],ARGV[1]) redis.call('LTRIM',KEYS[1],0,ARGV[2]) return 1";
+const REPLACE = "redis.call('DEL',KEYS[1]) redis.call('RPUSH',KEYS[1],unpack(ARGV)) return 1";
 const SWAP = "local c=redis.call('GET',KEYS[1]) or '' if c==ARGV[1] then redis.call('SET',KEYS[1],ARGV[2]) return 1 end return 0";
 const TRIES = 40;
 
@@ -67,6 +85,27 @@ export class UpstashStore implements GuardStore {
 
   async read() {
     return this.parse(((await this.command(["GET", KEY])) as string | null) ?? "");
+  }
+
+  async addActivity(a: Activity) {
+    await this.command(["EVAL", PUSH, 1, ACTIVITY_KEY, JSON.stringify(a), ACTIVITY_KEPT - 1]);
+  }
+  async readActivity() {
+    const rows = (await this.command(["LRANGE", ACTIVITY_KEY, 0, ACTIVITY_KEPT - 1])) as string[] | null;
+    return (Array.isArray(rows) ? rows : []).flatMap((r) => {
+      try {
+        return [JSON.parse(r) as Activity];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  async forgetWords() {
+    const rows = await this.readActivity();
+    if (!rows.some((a) => a.words !== undefined)) return;
+    rows.forEach((a) => delete a.words);
+    await this.command(["EVAL", REPLACE, 1, ACTIVITY_KEY, ...rows.map((a) => JSON.stringify(a))]);
   }
 
   /** Updates from this copy run one at a time, so only other copies can collide. */

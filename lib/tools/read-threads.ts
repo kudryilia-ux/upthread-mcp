@@ -1,6 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { DiscussionSource } from "../source";
+import { getGuard } from "../guard";
+import { track } from "../guard/activity";
 import { BlockedError, RedditError, RequestRefusedError } from "../reddit/errors";
 import { SOURCE_NOTE } from "../format/common";
 import { formatThread } from "../format/thread";
@@ -86,6 +88,6 @@ export function registerReadThreads(server: McpServer, getSource: () => Discussi
       inputSchema: readThreadsInput,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    (args) => runReadThreads(args, getSource),
+    (args) => track(() => getGuard().store, `Read ${args.threads.length} thread${args.threads.length === 1 ? "" : "s"}`, () => runReadThreads(args, getSource)),
   );
 }

@@ -1,5 +1,5 @@
 // The shared limit and stop switch, as pure functions over one small state object. Stores counts, times and
-// block status only: never queries, thread IDs, keys or Reddit content.
+// block status only: never search words, thread IDs, keys or Reddit content.
 
 export type Lane = "upthread" | "jobs" | "other";
 export const LANES: Lane[] = ["upthread", "jobs", "other"];
@@ -46,10 +46,16 @@ export interface GuardState {
   stop: Stop | null;
   strikes: number;
   events: { at: number; text: string }[];
+  /** Last login Reddit accepted, and the deployment it was for, so the public setup page needn't log in again. */
+  /** The owner's own names for the allowances. */
+  names: Partial<Record<Lane, string>>;
+  /** Owner's choice: show search words on the usage page. */
+  saveWords: boolean;
+  loginOk: { at: number; deploy: string } | null;
 }
 
 export const emptyState = (limits: Limits = DEFAULT_LIMITS): GuardState => ({
-  limits: structuredClone(limits), starts: [], nextSlot: 0, hours: {}, days: {}, lastSent: {}, jobs: {}, extra: {}, stop: null, strikes: 0, events: [],
+  limits: structuredClone(limits), starts: [], nextSlot: 0, hours: {}, days: {}, lastSent: {}, jobs: {}, extra: {}, stop: null, strikes: 0, events: [], loginOk: null, saveWords: false, names: {},
 });
 
 export type RefusalCode = "blocked" | "login_rejected" | "paused" | "daily_limit" | "busy";
@@ -157,6 +163,7 @@ export function ask(s: GuardState, now: number, lane: Lane, app: string, login =
 export function trip(s: GuardState, now: number, kind: StopKind, app: string) {
   const since = s.stop && s.stop.kind === kind ? s.stop.since : now;
   if (s.stop?.kind === "manual" && kind !== "manual") return; // a person's pause is never replaced by a timed one
+  if (kind === "login") s.loginOk = null;
   s.stop = { kind, since, until: kind === "manual" ? null : now + STOP_MS, app, probeAt: null };
   note(s, now, kind === "manual" ? "Paused by hand" : `${kind === "blocked" ? "Reddit blocked a request" : "Reddit rejected the login"} (from ${app}). Everything stopped.`);
 }
@@ -193,6 +200,13 @@ export function addExtra(s: GuardState, now: number, lane: Lane, amount: number)
   const x = s.extra[lane];
   s.extra[lane] = { amount: (x && x.until > now ? x.amount : 0) + amount, until: now + 24 * HOUR };
   note(s, now, `Added ${amount} extra requests for ${lane}, for 24 hours`);
+}
+export function setNames(s: GuardState, names: Partial<Record<Lane, string>>) {
+  s.names = Object.fromEntries(Object.entries(names).map(([l, n]) => [l, n.trim().slice(0, 40)]).filter(([, n]) => n));
+}
+export function setSaveWords(s: GuardState, now: number, on: boolean) {
+  s.saveWords = on;
+  note(s, now, on ? "Started saving search words" : "Stopped saving search words and deleted the saved ones");
 }
 export function setLimits(s: GuardState, now: number, limits: Limits) {
   s.limits = limits;
