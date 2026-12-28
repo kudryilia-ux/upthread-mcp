@@ -1,5 +1,5 @@
 import type { Activity } from "./activity";
-import { addExtra, dailyLimit, LANES, resume, setLimits, setNames, setSaveWords, trip, used, when, type GuardState, type Lane } from "./state";
+import { addExtra, dailyLimit, hiddenSince, LANES, resume, setCaller, setLimits, setNames, setSaveWords, trip, used, when, type GuardState, type Lane } from "./state";
 
 const esc = (v: unknown) => String(v).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const NAMES: Record<Lane, string> = { upthread: "Claude", jobs: "Scheduled jobs", other: "Other scripts" };
@@ -28,6 +28,7 @@ export function applyAction(s: GuardState, now: number, f: { get(k: string): unk
       return true;
     }
     case "names": setNames(s, Object.fromEntries(LANES.map((l) => [l, String(f.get(l) ?? "")]))); return true;
+    case "caller": return setCaller(s, String(f.get("from") ?? ""), String(f.get("name") ?? ""));
     case "words": setSaveWords(s, now, f.get("on") === "1"); return true;
     default: return false;
   }
@@ -57,6 +58,7 @@ const DONE: Record<string, string> = {
   extra: "Added 100 extra requests for the next 24 hours.",
   limits: "Limits saved.",
   names: "Names saved.",
+  caller: "Saved. It won't be marked as new again.",
   "words-on": "Search words will be saved from now on.",
   "words-off": "Search words are off, and the saved ones are deleted.",
 };
@@ -91,13 +93,30 @@ const laneName = (s: GuardState, l: Lane) => s.names[l] || NAMES[l];
 /** What a caller sends as its name, in words the owner knows. */
 function callerLabel(s: GuardState, a: Pick<Activity, "from" | "via">): string {
   if (a.via === "setup") return "Upthread itself";
+  if (Object.hasOwn(s.callers, a.from)) return s.callers[a.from];
   if (a.from === "Claude-User") return "Claude";
   return Object.values(s.names).find((n) => n.toLowerCase() === a.from.toLowerCase()) ?? a.from;
+}
+/** Everyday callers that need no confirming. Anything else is new until the owner says they know it. */
+const isNew = (s: GuardState, a: Activity) => a.via !== undefined && a.via !== "setup" && a.from !== "Claude-User" && a.from !== "Claude Code" && !Object.hasOwn(s.callers, a.from);
+function newCallersSection(s: GuardState, calls: Activity[] | null): string {
+  const fresh = new Map<string, Activity>();
+  for (const a of calls ?? []) if (isNew(s, a) && !fresh.has(a.from)) fresh.set(a.from, a);
+  return [...fresh.values()].slice(0, 5).map((a) => `<div class="notice new"><span><b>New: ${esc(callerLabel(s, a))}</b><br><span class="dim">${esc(callerMeaning(a))}. Last seen ${time(a.at, "mid")}. Don't recognize it? Pause everything above.</span></span>
+<form method="post"><input type="hidden" name="action" value="caller"><input type="hidden" name="from" value="${esc(a.from)}"><input name="name" aria-label="Name to show" maxlength="40" value="${esc(callerLabel(s, a))}"><button>I know this one</button></form></div>`).join("");
+}
+/** Reddit counted more than we allowed, so something used Reddit without asking here. */
+function hiddenSection(s: GuardState, now: number): string {
+  const found = hiddenSince(s, now - DAY);
+  if (!found.length) return "";
+  const total = found.reduce((n, h) => n + h.count, 0);
+  return `<div class="notice bad"><span><b>Something used Reddit without telling this page.</b><br>Reddit counted at least ${plural(total, "request")} in the last 24 hours that nobody here asked for. It happened around ${list(found.slice(0, 3).map((h) => time(h.at, "mid")))}${found.length > 3 ? `, and ${found.length - 3} other times` : ""}. It's probably a project that isn't connected yet.</span></div>`;
 }
 function callerMeaning(a: Activity): string {
   if (a.via === "setup") return "Checking its Reddit login when its home page is opened";
   if (a.via === "script") return "An app that calls Reddit itself, after asking here";
-  if (a.from === "Claude Code") return "A Claude Code session in one of your projects";
+  if (a.app) return `A project, using ${a.app === "Claude-User" ? "Claude" : a.app}`;
+  if (a.from === "Claude Code") return "A Claude Code session that didn't say which project";
   if (/claude/i.test(a.from)) return "Most likely a Claude chat, since Claude Code is listed separately";
   return "Named in its connector address or by the app";
 }
@@ -224,6 +243,7 @@ a{color:inherit;text-underline-offset:3px}a:focus-visible,summary:focus-visible,
 .lead{font-size:19px;margin:12px 0 0}
 button{font:inherit;font-size:15px;padding:7px 14px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);cursor:pointer;white-space:nowrap}button:hover{border-color:var(--dim)}
 .notice{background:var(--soft);padding:12px 16px;border-radius:6px;margin:16px 0;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}.notice.bad{border-left:4px solid var(--bad)}.notice>span{flex:1 1 260px}
+.new form{display:flex;gap:8px;flex-wrap:wrap}.new input{width:11em}
 .lanes{margin-top:28px}.lane{display:grid;grid-template-columns:200px 1fr 130px;gap:4px 16px;align-items:center;padding:7px 0}.lane form{grid-column:1/-1}.lane>:nth-child(3){text-align:right}
 .track{height:8px;border-radius:4px;background:var(--track);overflow:hidden}.track i{display:block;height:100%;background:var(--fill)}.track .over{background:var(--bad)}
 ul.sources,ul.days{list-style:none;padding:0;margin:8px 0 0}.sources li>*{display:grid;grid-template-columns:1fr auto;gap:0 16px;padding:11px 12px;margin:0 -12px;border-radius:6px;text-decoration:none}.sources a:hover,.sources a[aria-current],.days a:hover,.group>summary:hover{background:var(--soft)}.sources a .name{text-decoration:underline}.name,.what{font-weight:600}.n{font-weight:600;grid-row:span 2;align-self:center;font-size:19px}
@@ -233,7 +253,7 @@ ul.sources,ul.days{list-style:none;padding:0;margin:8px 0 0}.sources li>*{displa
 .steps{margin:0 0 14px 4px;padding-left:20px;border-left:2px solid var(--thread)}.step{padding:5px 0}.step>summary span:first-child{text-decoration:underline dotted;text-underline-offset:4px}.step ul{list-style:none;margin:4px 0 4px 4px;padding-left:16px;border-left:2px solid var(--thread);font-size:15px;color:var(--dim)}
 .days a{display:grid;grid-template-columns:120px 1fr 100px;gap:12px;padding:6px 12px;margin:0 -12px;border-radius:6px;text-decoration:none}.days a>:first-child{text-decoration:underline}.row{display:flex;align-items:center;gap:8px}.row i{height:12px;background:var(--fill);border-radius:0 4px 4px 0}
 .settings{margin-top:52px;border-top:1px solid var(--line);padding-top:16px}.settings>summary{font-size:21px;font-weight:600}.settings>summary::after{content:" (limits, names, search words)";font-size:15px;font-weight:400;color:var(--dim)}
-label{display:flex;justify-content:space-between;align-items:center;gap:16px;max-width:480px;margin:8px 0}input{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit;width:14em}input[type=number]{width:6em}.extras{display:flex;gap:10px;flex-wrap:wrap}
+label{display:flex;justify-content:space-between;align-items:center;gap:16px;max-width:480px;margin:8px 0}input{font:inherit;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit;width:14em}input[type=number]{width:6em}.known{display:flex;gap:8px;margin:6px 0}.extras{display:flex;gap:10px;flex-wrap:wrap}
 @media(max-width:560px){body{margin-top:24px}h1{font-size:25px}.lane{grid-template-columns:1fr auto}.track{grid-column:1/-1;grid-row:2}.days a{grid-template-columns:96px 1fr auto}label{flex-wrap:wrap;gap:4px 16px}}`;
 
 // Times in the reader's time zone, and a heading for each of their days.
@@ -269,6 +289,7 @@ export function usagePage(s: GuardState, now: number, shared: boolean, error = "
 ${error ? `<p class="notice bad" role="alert">${esc(error)}</p>` : ""}${done ? `<p class="notice" role="status">${esc(done)}</p>` : ""}${shared ? "" : '<p class="notice bad"><span><b>No shared database connected.</b> Counts reset often, so these limits aren\'t reliable. The setup guide explains how to connect one.</span></p>'}
 ${statusSection(s, lead)}
 <div class="lanes">${lanes}</div>
+${hiddenSection(s, now)}${newCallersSection(s, view.calls)}
 ${sourcesSection(s, view, now, total)}
 ${activitySection(s, view, now)}
 ${daysSection(s)}
@@ -276,6 +297,7 @@ ${daysSection(s)}
 <h3>Add extra requests</h3><p class="dim">100 more, for the next 24 hours only.</p><div class="extras">${LANES.map((l) => extra(l, `Add 100 for ${laneName(s, l)}`)).join("")}</div>
 <h3>Limits</h3><p class="dim">The most that can be sent in any 24 hours.</p><form method="post"><input type="hidden" name="action" value="limits">${LANES.map((l) => number(l, laneName(s, l), s.limits.daily[l], 5000)).join("")}${number("perMinute", "Per minute, everything together", s.limits.perMinute, 60)}<button>Save limits</button></form>
 <h3>Names</h3><p class="dim">What this page calls each limit.</p><form method="post"><input type="hidden" name="action" value="names">${LANES.map((l) => `<label>${esc(NAMES[l])} <input name="${l}" maxlength="40" value="${esc(laneName(s, l))}"></label>`).join("")}<button>Save names</button></form>
+${Object.keys(s.callers).length ? `<h3>Known callers</h3><p class="dim">Rename any of them here.</p>${Object.entries(s.callers).sort(([, a], [, b]) => a.localeCompare(b)).map(([from, name]) => `<form method="post" class="known"><input type="hidden" name="action" value="caller"><input type="hidden" name="from" value="${esc(from)}"><input name="name" aria-label="${esc(`Name for ${from}`)}" maxlength="40" value="${esc(name)}"><button>Save</button></form>`).join("")}` : ""}
 <h3>Search words</h3><p class="dim">${s.saveWords ? "On. This page shows what was searched for, in the last 1,000 calls." : "Off. This page shows that a search happened, but not what it was for."}</p>${s.saveWords ? button("words", "Turn off and delete saved words", '<input type="hidden" name="on" value="0">', "Delete all saved search words? This can not be undone.") : button("words", "Show search words", '<input type="hidden" name="on" value="1">')}
 <h3>History</h3>${s.events.length ? `<ul>${s.events.map((e) => `<li>${time(e.at)}: ${esc(eventText(s, e.text))}</li>`).join("")}</ul>` : '<p class="dim">Pauses, blocks and changed limits will be listed here.</p>'}</details>
 <script>${SCRIPT}</script></body></html>`;

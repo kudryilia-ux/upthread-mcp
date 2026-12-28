@@ -239,7 +239,9 @@ export class RedditClient {
       }
       if (outcome === "forbidden") await guard.report(LANE, "forbidden");
     } else if (kind === "api" && res.status !== 401) {
-      await guard.report(LANE, "ok", { probe: permit.probe });
+      const used = Number(res.headers.get("x-ratelimit-used") ?? NaN);
+      const reset = this.headerSeconds(res.headers);
+      await guard.report(LANE, "ok", { probe: permit.probe, ...(Number.isFinite(used) && reset !== null ? { used, resetSeconds: reset } : {}) });
     }
     return res;
   }

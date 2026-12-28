@@ -38,11 +38,20 @@ export class Guard {
     }
   }
 
-  async report(app: string, outcome: st.Outcome, o: { probe?: boolean; resetSeconds?: number } = {}): Promise<boolean> {
+  async report(app: string, outcome: st.Outcome, o: { probe?: boolean; resetSeconds?: number; used?: number } = {}): Promise<boolean> {
     // An ordinary success changes nothing unless it was the test request or ends a run of refusals.
     const done = await this.safely(async () => {
-      if (outcome === "ok" && !o.probe && (await this.store.read()).strikes === 0) return true;
-      await this.store.update((s) => st.report(s, this.now(), app, outcome, o));
+      // Separate copies each see only their own requests, so without a shared database there's nothing to compare.
+      const compare = (s: st.GuardState) => (!this.store.shared || o.used === undefined || o.resetSeconds === undefined ? null : st.unreported(s, this.now(), o.used, o.resetSeconds));
+      if (outcome === "ok" && !o.probe) {
+        const s = await this.store.read();
+        if (s.strikes === 0 && !compare(s)) return true;
+      }
+      await this.store.update((s) => {
+        st.report(s, this.now(), app, outcome, o);
+        const extra = compare(s);
+        if (extra) s.hidden[extra.window] = extra.count;
+      });
       return true;
     });
     if (!done) console.error(`[upthread] guard=report_failed outcome=${outcome}`);
