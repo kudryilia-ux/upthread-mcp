@@ -123,7 +123,7 @@ describe("usage page", () => {
     s.hours[String(Math.floor(T / 3600_000))] = { upthread: 9 };
     const h = usagePage(s, T, true, "", { calls: [call(), call({ from: "Claude Code" }), call({ from: "nightly", via: "script" }), call({ from: "Upthread setup page", via: "setup" })] });
     const top = h.slice(h.indexOf("Who used Reddit"), h.indexOf("What they did"));
-    for (const t of ["A Claude Code session", "A chat", "after asking here", "Upthread itself", 'Unknown</span><span class="n">5<']) expect(top).toContain(t);
+    for (const t of ["A Claude Code session", "Most likely a Claude chat", "after asking here", "Upthread itself", 'Unknown</span><span class="n">5<']) expect(top).toContain(t);
   });
   it("uses the owner's names for the limits, escaped", () => {
     const s = emptyState();

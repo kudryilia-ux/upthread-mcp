@@ -98,7 +98,7 @@ function callerMeaning(a: Activity): string {
   if (a.via === "setup") return "Checking its Reddit login when its home page is opened";
   if (a.via === "script") return "An app that calls Reddit itself, after asking here";
   if (a.from === "Claude Code") return "A Claude Code session in one of your projects";
-  if (/claude/i.test(a.from)) return "A chat, or a Claude Code session that didn't say so";
+  if (/claude/i.test(a.from)) return "Most likely a Claude chat, since Claude Code is listed separately";
   return "Named in its connector address or by the app";
 }
 
